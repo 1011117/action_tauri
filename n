@@ -1,0 +1,1237 @@
+Rust 事件驱动自动化系统开发任务
+
+一、角色与任务目标
+
+你是一名资深 Rust 后端及系统架构工程师。
+
+请直接阅读、修改现有项目源码，实现一套高性能、可靠、易扩展的事件驱动后台任务基础设施。
+
+本次采用 CloudEvents + Apalis 持久化任务队列架构。
+
+之前的 Event 实现已经回滚，请以当前工作区代码为准重新实现，不要尝试恢复旧的 Event Store 架构。
+
+本次任务要求完成真实可运行的代码，而不是仅输出架构建议、伪代码或者代码片段。
+
+核心原则：
+
+- 优先使用成熟的第三方库。
+- 不重复实现已有库提供的功能。
+- 保持 Rust 类型安全。
+- 保持模块化单体架构。
+- 低耦合、高内聚。
+- 高性能、低资源占用。
+- 支持未来增加新的事件来源和任务类型。
+- 避免过度设计。
+
+二、项目背景
+
+本项目是一个面向 GitLab 的软件工程管理与自动化平台。
+
+未来计划支持：
+
+- 多 GitLab 项目管理。
+- GitLab 全部 Webhook 事件接收。
+- GitLab 常用数据本地缓存。
+- GitLab 全量同步及增量同步。
+- 工作排期日历。
+- AI 代码审核机器人。
+- AI Issue 分析机器人。
+- CI/CD 故障分析机器人。
+- 自定义自动化触发规则。
+- 后台任务管理。
+- 多种自动化执行器。
+- Copilot 多账号管理及用量统计。
+
+当前 Project 模块已经实现。
+
+每个平台项目对应一个 GitLab 项目，具备：
+
+- 独立且稳定的内部项目 ID。
+- 项目名称及项目 Key。
+- 项目启用开关。
+- GitLab Base URL。
+- GitLab Project Path。
+- GitLab API Token。
+- Webhook Signing Token。
+- 独立 Webhook URL。
+
+GitLab 原始数字项目 ID 等外部数据可以通过 GitLab SDK 动态获取。
+
+不要重新设计已经完成的 Project 模块。
+
+Calendar 是工作排期日历业务模块，不是后台任务调度器。
+
+不要修改 Calendar 的已有业务逻辑。
+
+三、现有技术栈
+
+项目已经引入以下主要依赖：
+
+- axum 0.8
+- tokio 1.x
+- sqlx 0.9
+- SQLite
+- jiff 1.x
+- jiff-sqlx
+- serde
+- serde_json
+- gitlab SDK
+- apalis 1.2
+- apalis-sqlite 1.2
+- moka 0.12
+- cel 0.16
+- cloudevents-sdk 0.9
+- tracing
+- tracing-subscriber
+- thiserror
+- anyhow
+
+实际依赖版本、features 和类型以现有 Cargo.toml、Cargo.lock 为准。
+
+如果已经添加 apalis-board，则可以按实际情况接入任务监控。
+
+必须查阅本地 Cargo Registry 中的实际依赖源码、官方文档或已有示例，确认使用的 API 属于当前依赖版本。
+
+禁止使用旧版 Apalis 0.x 的 API 编写 1.x 代码。
+
+禁止随意升级、降级或替换现有依赖。
+
+没有实际必要时，不添加新依赖。
+
+四、总体架构
+
+采用事件驱动架构。
+
+GitLab Webhook
+Calendar
+System
+Manual API
+        │
+        ▼
+Event Publisher
+CloudEvents SDK
+        │
+        ▼
+Apalis Event Queue
+SQLite 持久化
+        │
+        ▼
+Event Worker
+        │
+        ▼
+Event Dispatcher
+        │
+        ├── System Event Handlers
+        │       │
+        │       └── GitLab Sync Queue
+        │
+        └── User Trigger Engine
+                │
+                ├── AI Queue
+                ├── CPU Queue
+                └── IO Queue
+
+各模块职责：
+
+- CloudEvents：统一事件格式。
+- Apalis：任务持久化、Worker、重试、并发、运行状态及任务恢复。
+- Event Publisher：统一发布事件。
+- Event Dispatcher：根据事件生成后续任务。
+- GitLab SDK：访问 GitLab API。
+- CEL：未来用户自定义条件匹配。
+- Moka：未来热点数据及编译规则缓存。
+- SQLx：平台业务数据和 GitLab 本地缓存数据访问。
+
+不再实现独立的 Event Store。
+
+事件本身作为 Apalis 任务参数进行持久化。
+
+Apalis 既负责事件处理任务，也负责具体业务任务。
+
+五、数据库架构
+
+项目规划使用两个独立的 SQLite 数据库。
+
+1. 主数据库
+
+保存平台自身业务数据：
+
+- 项目配置。
+- 工作排期。
+- 自动化规则。
+- Apalis 任务及 Worker 数据。
+- 机器人运行记录。
+- AI 审核结果。
+- Copilot 账号。
+- AI 用量统计。
+
+Apalis 使用主数据库。
+
+优先复用现有 SQLx SQLite 连接池。
+
+使用 Apalis 官方数据库初始化及 Migration 机制。
+
+禁止自行实现一套与 Apalis 重复的任务数据库表。
+
+2. 缓存数据库
+
+未来保存可以通过 GitLab API 重新构建的外部数据：
+
+- Project 元数据。
+- Issue。
+- Merge Request。
+- User。
+- Member。
+- Label。
+- Milestone。
+- Pipeline。
+- Job。
+- Commit。
+- Branch。
+- Tag。
+- Note。
+- Discussion。
+- Release。
+- Deployment。
+
+缓存数据库允许删除并重建。
+
+本次不实现 GitLab 缓存数据库的数据表和同步逻辑。
+
+不得将 Apalis 持久化任务放在可以随意删除的缓存数据库中。
+
+两个数据库之间采用最终一致性，不假设能够进行跨数据库原子事务。
+
+六、本次开发范围
+
+必须实现：
+
+1. Apalis SQLite 初始化。
+2. 通用任务提交基础设施。
+3. Apalis Worker 生命周期管理。
+4. CloudEvents 标准事件模型。
+5. EventPublisher 统一事件发布接口。
+6. GitLab Webhook 转换为 CloudEvents。
+7. Webhook 事件可靠入队。
+8. 事件幂等入队。
+9. Event Worker。
+10. 可扩展的 Event Dispatcher。
+11. 子任务生成及幂等提交机制。
+12. 最小测试事件及测试任务，验证完整执行链路。
+13. AppState、应用启动和关闭流程集成。
+14. 必要的单元测试与集成测试。
+
+本次不实现：
+
+- 独立 Event Store。
+- 独立 events 数据表。
+- 自研任务持久化队列。
+- 自研任务状态机。
+- 自研 Worker 心跳机制。
+- 自研任务租约和崩溃恢复机制。
+- GitLab 缓存数据库资源表。
+- GitLab 全量或增量同步业务。
+- 完整 CEL 规则管理系统。
+- Copilot SDK。
+- AI 代码审核机器人。
+- 完整工作流引擎。
+- 动态 WASM 插件系统。
+- 微服务架构。
+
+不要为了未来功能创建大量空文件和空实现。
+
+七、推荐模块结构
+
+保持现有 Rust 模块化单体结构。
+
+src/
+├── calendar/
+├── project/
+├── gitlab/
+│   └── 现有 Webhook 模块
+├── llm/
+│
+├── automation/
+│   ├── mod.rs
+│   │
+│   ├── event/
+│   │   ├── mod.rs
+│   │   ├── model.rs
+│   │   ├── publisher.rs
+│   │   └── dispatcher.rs
+│   │
+│   ├── task/
+│   │   ├── mod.rs
+│   │   ├── model.rs
+│   │   └── queue.rs
+│   │
+│   └── worker/
+│       ├── mod.rs
+│       └── runtime.rs
+│
+├── routes/
+├── app.rs
+├── config.rs
+├── db.rs
+├── error.rs
+└── main.rs
+
+上述目录仅作为推荐方案。
+
+必须先检查现有源码结构。
+
+如果现有项目已经存在对应模块，则优先复用。
+
+不要为了机械满足目录结构而进行大范围重构。
+
+代码规模较小时可以合并文件，不必提前拆分过多模块。
+
+八、Apalis 基础设施
+
+使用现有 apalis 和 apalis-sqlite 实现后台任务执行框架。
+
+优先使用 Apalis 官方提供的：
+
+- SqliteStorage。
+- WorkerBuilder。
+- Monitor 或实际版本提供的 Worker 管理机制。
+- TaskBuilder。
+- TaskSink。
+- Data 依赖注入。
+- 幂等入队。
+- 并发控制。
+- 重试中间件。
+- 超时中间件。
+- Worker 事件。
+- 优雅关闭。
+- SQLite 后端提供的任务恢复功能。
+
+具体名称及调用方式必须以当前安装版本为准。
+
+不得假定所有功能默认启用。
+
+必须显式检查和配置需要的功能。
+
+数据库初始化
+
+要求：
+
+- 复用主数据库连接池。
+- 初始化 Apalis 官方数据库结构。
+- 初始化必须支持重复运行。
+- 不重复创建数据库连接池。
+- 不修改 Apalis 内部数据库结构，除非官方明确支持且确有必要。
+- 不删除已有业务数据。
+- 检查 SQLite WAL、busy_timeout 及连接池配置。
+
+队列设计
+
+预留以下逻辑队列：
+
+队列| 职责
+automation.event| 统一事件处理
+gitlab.sync| GitLab 数据同步
+automation.ai| AI 机器人
+automation.cpu| CPU 密集任务
+automation.io| 普通 IO 任务
+
+本阶段必须实际实现事件队列和必要的测试任务队列。
+
+其他队列在实际业务需要时再注册和启动。
+
+禁止为了预留功能启动没有任何任务处理器的 Worker。
+
+九、CloudEvents 标准事件模型
+
+使用 cloudevents-sdk 提供的 Event 类型。
+
+不要自行实现一套重复的 CloudEvents 协议。
+
+优先使用：
+
+cloudevents::Event
+
+以及该版本提供的 EventBuilder。
+
+CloudEvents 标准属性包括：
+
+- specversion
+- id
+- source
+- type
+- subject
+- time
+- datacontenttype
+- data
+
+定义事件任务参数，例如：
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventTask {
+    pub project_id: Option<ProjectId>,
+    pub event: cloudevents::Event,
+}
+
+ProjectId 必须使用现有项目实际的 ID 类型。
+
+project_id 允许为空，以便未来支持不属于特定项目的系统事件。
+
+如果已经存在统一的项目 ID 类型，直接复用。
+
+CloudEvents 的 source 必须稳定。
+
+不能因为项目名称修改而改变 source。
+
+示例：
+
+{
+  "specversion": "1.0",
+  "id": "stable-webhook-delivery-id",
+  "source": "/gitlab/projects/1001",
+  "type": "gitlab.mr.opened",
+  "subject": "merge_request/32",
+  "datacontenttype": "application/json",
+  "data": {
+    "object_kind": "merge_request",
+    "project": {
+      "id": 123
+    },
+    "object_attributes": {
+      "iid": 32,
+      "action": "open"
+    }
+  }
+}
+
+要求：
+
+- 保留必要的原始 Webhook JSON。
+- 不擅自丢弃未来规则匹配和同步任务可能需要的字段。
+- 不持久化 API Token、Signing Token、认证 Cookie 和不必要的 HTTP 请求头。
+- 事件发生时间与接收时间必须区分。
+- 如果没有可靠的事件发生时间，可以不设置 CloudEvents time。
+- 如需单独记录接收时间，使用项目现有的 Jiff 时间类型。
+
+CloudEvents 的 specversion 是协议版本，不等于业务 Payload 版本。
+
+如有必要，可独立定义业务任务参数的版本。
+
+十、EventPublisher
+
+EventPublisher 是整个系统的统一事件发布入口。
+
+未来以下模块都可以调用：
+
+- GitLab。
+- Calendar。
+- System。
+- 定时任务。
+- 手动 API。
+- 其他自动化任务。
+
+建议接口语义：
+
+publisher.publish(project_id, event).await
+
+具体方法签名根据现有架构调整。
+
+EventPublisher 的职责：
+
+1. 接收合法 CloudEvents。
+2. 创建 EventTask。
+3. 生成稳定的幂等键。
+4. 构建 Apalis Task。
+5. 提交至 automation.event 队列。
+6. 返回明确的入队结果。
+
+发布结果需要能够区分：
+
+- 新任务已入队。
+- 重复事件已经存在。
+- 入队失败。
+
+如果 Apalis 当前版本不能直接区分前两种成功状态，不要伪造区分能力，应按实际接口返回已接受状态。
+
+publish 返回成功必须表示任务已经可靠持久化。
+
+不得仅仅将任务发送到内存 Channel 就返回成功。
+
+不得使用无管理的 tokio::spawn 替代可靠任务入队。
+
+EventPublisher 不负责：
+
+- 访问 GitLab API。
+- 执行 CEL。
+- 同步缓存数据库。
+- 调用 AI。
+- 执行具体业务任务。
+
+十一、事件幂等与去重
+
+GitLab Webhook 可能重复投递。
+
+系统必须保证在支持的去重保留周期内，相同事件不会重复创建独立的事件处理任务。
+
+优先使用 Apalis 1.x 原生幂等入队功能。
+
+官方示例使用：
+
+TaskBuilder::new(args)
+    .idempotency_key(key)
+    .build()
+
+必须检查实际安装的 apalis、apalis-core 和 apalis-sqlite 版本是否支持上述接口，以及 SQLite 后端具体如何实现幂等入队。
+
+不要直接将示例当作无需验证的最终代码。
+
+事件幂等键应由稳定的事件来源和事件 ID 共同生成。
+
+例如：
+
+event:{source}:{event_id}
+
+实际实现应使用无歧义的编码方式，避免字符串拼接产生碰撞。
+
+对于 GitLab Webhook：
+
+优先使用经过验证的稳定投递标识，例如 Standard Webhooks 的 webhook-id。
+
+旧版本兼容策略必须依据实际请求头和官方语义设计。
+
+不要：
+
+- 使用随机 UUID 替代可用的稳定投递 ID。
+- 使用 MR IID 作为事件唯一标识。
+- 使用 Issue IID 作为事件唯一标识。
+- 使用 Commit SHA 作为所有事件的唯一标识。
+- 假定 X-Gitlab-Event-UUID 在所有递归事件中均唯一。
+- 使用 Moka 作为唯一去重机制。
+- 使用永久 Payload 哈希错误合并合法的重复事件。
+
+如果缺少可靠投递 ID，必须明确记录去重局限性，不要声称能够完全可靠去重。
+
+必须确认 Apalis 的幂等键：
+
+- 是否跨进程有效。
+- 是否跨服务重启有效。
+- 是否覆盖已完成任务。
+- 作用域是队列级还是全局级。
+- 清理已完成任务后是否仍有效。
+- 是否能够正确处理并发重复入队。
+
+如果原生功能能够满足要求，禁止额外创建去重表。
+
+只有在实际版本无法满足可靠性要求时，才允许引入最小化的持久化幂等记录。
+
+如果采用额外幂等记录，必须保证幂等记录与任务入队之间具有可靠的事务或恢复机制，不能先写去重记录再进行不可靠的独立入队。
+
+禁止为此重新实现完整 Event Store。
+
+十二、GitLab Webhook 集成
+
+复用现有 GitLab Webhook 路由和认证机制。
+
+现有项目通过独立的项目 Webhook URL 接入。
+
+不得创建另一套重复的 Webhook 接收系统。
+
+处理流程：
+
+接收 HTTP 请求
+        ↓
+查找现有 Project
+        ↓
+验证原始请求签名
+        ↓
+验证项目归属
+        ↓
+解析 Webhook
+        ↓
+转换 CloudEvents
+        ↓
+EventPublisher
+        ↓
+Apalis 持久化入队
+        ↓
+返回 HTTP 成功响应
+
+要求：
+
+1. 复用现有 HMAC 签名验证逻辑。
+2. 必须验证原始 HTTP Body。
+3. 验证前不能重新序列化 JSON。
+4. 验证签名失败时拒绝请求。
+5. 不信任未经验证的 Payload。
+6. 验证 Webhook 的项目归属。
+7. 项目不存在时返回符合现有规范的错误。
+8. 合法重复事件返回成功响应。
+9. 入队失败时不能返回成功响应。
+10. 不在 Webhook Handler 中同步运行机器人。
+11. 不在 Handler 中执行缓存同步。
+12. 不为每条 Webhook 无条件查询 GitLab API。
+13. 设置合理的请求体大小限制。
+14. 不在日志中输出敏感凭据。
+
+GitLab 项目数字 ID 可以通过可信的已有配置、已验证的 GitLab API 数据及 Moka 缓存进行归属验证。
+
+不能为了优化性能而直接跳过必要的归属验证。
+
+未知但通过认证的 GitLab Webhook 类型必须能够转换并进入事件队列。
+
+项目启用开关
+
+项目禁用时仍允许接收并可靠处理合法 Webhook。
+
+未来禁用项目不触发新的用户自动化任务。
+
+系统级缓存同步是否继续运行，由后续独立策略决定。
+
+不允许因为没有配置机器人就拒绝 GitLab Webhook。
+
+十三、事件类型命名
+
+使用带命名空间的字符串。
+
+不使用一个巨大枚举限制整个系统的事件类型。
+
+建议命名：
+
+gitlab.push
+gitlab.tag.push
+
+gitlab.mr.opened
+gitlab.mr.updated
+gitlab.mr.reopened
+gitlab.mr.closed
+gitlab.mr.merged
+gitlab.mr.approved
+gitlab.mr.unapproved
+
+gitlab.issue.created
+gitlab.issue.updated
+gitlab.issue.closed
+gitlab.issue.reopened
+
+gitlab.note.created
+gitlab.note.updated
+
+gitlab.pipeline.updated
+gitlab.pipeline.succeeded
+gitlab.pipeline.failed
+gitlab.pipeline.canceled
+
+gitlab.job.updated
+gitlab.job.succeeded
+gitlab.job.failed
+
+gitlab.release.created
+gitlab.release.updated
+gitlab.release.deleted
+
+gitlab.deployment.updated
+gitlab.wiki.updated
+
+calendar.created
+calendar.updated
+calendar.due
+
+system.manual
+system.schedule
+system.test
+
+上述为内部命名建议。
+
+必须根据实际 GitLab Webhook 类型、action 和 status 进行准确转换。
+
+不要生成 GitLab 实际无法确定的事件语义。
+
+不要将所有 MR update 事件直接判断为代码发生变化。
+
+不要将 Pipeline 当前状态为 success 错误解释为首次进入成功状态。
+
+未知事件可以使用明确的通用命名，并保留原始事件类型信息。
+
+十四、通用任务模型
+
+Apalis 支持强类型任务参数。
+
+对于事件处理、GitLab 同步等稳定业务任务，优先使用强类型 Rust 结构体。
+
+对于未来用户可以动态选择的机器人任务，可以使用通用任务信封。
+
+例如：
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationTask {
+    pub project_id: Option<ProjectId>,
+    pub executor: String,
+    pub params: serde_json::Value,
+    pub causation_id: Option<String>,
+    pub schema_version: u32,
+}
+
+其中：
+
+- executor 表示任务执行器标识。
+- params 表示动态业务参数。
+- causation_id 表示触发该任务的来源事件。
+- schema_version 表示业务任务参数版本。
+
+具体实现应根据实际需求决定是否需要该通用结构。
+
+不要在业务任务参数中重复定义 Apalis 已经管理的：
+
+- Task ID。
+- Worker ID。
+- 任务运行状态。
+- 执行次数。
+- 最大重试次数。
+- 租约。
+- 心跳。
+- 调度时间。
+- 任务优先级。
+
+使用 Apalis 官方任务元数据。
+
+不要强制所有任务使用同一个巨大的枚举或 JSON 结构。
+
+应允许未来同时存在强类型系统任务和动态用户自动化任务。
+
+十五、Event Worker
+
+Event Worker 专门消费 automation.event 队列。
+
+它的职责：
+
+1. 获取 EventTask。
+2. 校验事件任务参数。
+3. 调用 Event Dispatcher。
+4. 获取需要提交的后续任务。
+5. 可靠提交后续任务。
+6. 根据处理结果向 Apalis 返回成功或错误。
+
+Event Worker 不直接执行：
+
+- GitLab 数据同步。
+- AI 代码审核。
+- 大量 HTTP 请求。
+- CPU 密集型分析。
+- 耗时机器人任务。
+
+事件处理和实际业务执行必须分离。
+
+不能让一次耗时十分钟的 AI 审核占用事件处理 Worker。
+
+Event Worker 应配置合理的并发数量。
+
+初始并发建议使用较小的可配置值，后续根据 SQLite 写入竞争及实际性能调整。
+
+禁止每个 GitLab 项目启动一个独立 Worker。
+
+不同项目共享事件 Worker 和业务资源池。
+
+十六、Event Dispatcher
+
+Event Dispatcher 是事件驱动架构的核心扩展点。
+
+事件分发分为两类：
+
+1. 系统级事件处理器
+
+负责未来平台基础设施任务。
+
+例如：
+
+gitlab.issue.updated
+    → gitlab.sync.issue
+
+gitlab.mr.updated
+    → gitlab.sync.merge_request
+
+gitlab.pipeline.updated
+    → gitlab.sync.pipeline
+
+系统级处理器不依赖 CEL。
+
+即使用户没有配置自动化规则，GitLab 缓存也应能够正常同步。
+
+2. 用户级事件处理器
+
+未来使用 CEL 匹配项目配置的触发规则。
+
+例如：
+
+gitlab.mr.opened
+    → CEL 条件匹配
+    → copilot.review
+
+gitlab.pipeline.failed
+    → CEL 条件匹配
+    → copilot.pipeline_analysis
+
+本阶段不实际实现 CEL 规则引擎。
+
+只需要保持分发接口可扩展。
+
+分发要求
+
+Event Dispatcher 必须支持：
+
+- 一个事件触发零个任务。
+- 一个事件触发一个任务。
+- 一个事件触发多个任务。
+- 系统级处理器和用户级处理器独立扩展。
+- 根据事件类型定位处理器。
+- 将任务提交到对应的 Apalis 队列。
+
+建议使用简单的注册表或者明确的业务处理器接口。
+
+优先选择易维护的实现。
+
+禁止为了插件化而引入复杂动态链接机制。
+
+禁止在核心 Worker 中直接编写所有 GitLab、Copilot 和 Calendar 业务分支。
+
+本阶段可以实现一个真实可运行的 system.test 事件处理器，将测试事件转换成一个或多个测试任务。
+
+对于尚未实现业务处理器的 GitLab 事件：
+
+- 不要伪造同步任务已经执行。
+- 不要将未实现功能的空处理器当作业务成功。
+- 提供事件 Worker 启用开关，允许开发期间只接收入队而暂不消费生产 GitLab 事件。
+- 测试模式使用独立测试队列或明确的测试配置。
+- 如果正式启用后某种事件确实不需要任何处理，应明确记录为无匹配处理器，而不是错误。
+
+不要无声地丢弃本应在下一阶段处理的积压事件。
+
+十七、子任务幂等及可靠分发
+
+一个事件可能产生多个子任务。
+
+例如：
+
+MR 创建事件
+    ├── 缓存同步任务
+    ├── AI 审核任务
+    └── 安全分析任务
+
+必须考虑以下故障：
+
+- 第一个任务入队成功。
+- 第二个任务入队失败。
+- Event Worker 崩溃。
+- EventTask 重试。
+- 第一个任务被重复提交。
+
+优先使用 Apalis 原生幂等入队机制。
+
+子任务幂等键建议由以下内容组成：
+
+- 事件来源。
+- 事件 ID。
+- 稳定的处理器或规则 ID。
+- 稳定的 Action ID。
+- 必要的任务版本或业务对象标识。
+
+不能仅使用 executor 名称，因为同一事件可能合法触发同一个执行器多次。
+
+如果实际 Apalis 版本支持通过同一数据库事务批量提交任务，可以优先使用官方提供的事务或批量接口。
+
+否则采用可重试分发和确定性子任务幂等键。
+
+只有在本次需要的全部子任务成功可靠入队后，才能将 EventTask 标记为成功。
+
+部分子任务入队失败时，应向 Apalis 返回错误，以便按照配置重试。
+
+必须明确系统采用至少一次处理语义，而不是严格 Exactly Once。
+
+未来 GitLab 评论、Issue 创建等外部副作用仍需业务层幂等机制。
+
+不要假设任务幂等入队等于任务执行绝不会重复。
+
+十八、Worker 生命周期与资源管理
+
+必须统一管理 Worker 生命周期。
+
+推荐通过现有应用启动入口初始化和启动 Worker。
+
+使用 Apalis 当前版本提供的官方 Worker 管理机制。
+
+要求：
+
+- 应用启动时正确初始化队列。
+- Worker 启动失败时输出明确错误。
+- Worker 异常退出时不能无声忽略。
+- 支持合理的失败重试。
+- 支持任务执行超时。
+- 支持优雅关闭。
+- 关闭时停止接收新请求或新任务，并按照配置等待在途任务。
+- 未完成任务可以由 Apalis 正确恢复。
+- 不无限创建 Tokio Task。
+- 不使用无界队列。
+- 不在任务执行期间持有数据库事务。
+- 不阻塞 Tokio 异步运行时。
+
+对 CPU 密集型任务，应在未来使用受控的 blocking 或 CPU 资源池。
+
+不同资源类型应具有独立的并发限制。
+
+当前只需要启动实际使用的 Worker。
+
+十九、性能与可靠性要求
+
+优先考虑：
+
+1. Webhook 请求路径尽可能短。
+2. 入队成功后立即返回。
+3. SQLx 连接池复用。
+4. 短数据库事务。
+5. SQLite WAL。
+6. 合理的 busy_timeout。
+7. 有界并发。
+8. Apalis 批量处理能力。
+9. 最少的 JSON 序列化和数据复制。
+10. 避免重复 GitLab API 请求。
+11. 避免无必要的全局锁。
+12. 避免轮询过于频繁。
+13. 避免事件任务与耗时机器人任务争抢同一个 Worker。
+
+Moka 可以用于 GitLab 项目信息及 Client 缓存。
+
+本阶段不需要缓存事件任务本身。
+
+CEL 尚未接入，因此不要为了使用依赖而提前实现 CEL 缓存。
+
+禁止重复实现 Apalis 已提供的调度、状态、重试、心跳、任务恢复等功能。
+
+所有可靠性保证必须以实际配置和测试结果为依据。
+
+二十、任务日志与监控
+
+使用项目现有 tracing 日志体系。
+
+建议为每次事件处理建立结构化日志上下文。
+
+包含：
+
+- project_id。
+- event_id。
+- event_type。
+- Apalis task_id。
+- queue。
+- worker。
+- attempt。
+- handler。
+- execution_duration。
+- error。
+
+不应默认打印完整 Webhook Payload。
+
+禁止打印认证凭据。
+
+如果项目已经使用 apalis-board，并且版本兼容，可以接入现有 Axum 服务。
+
+Apalis Board 用于：
+
+- 事件任务查询。
+- 业务任务查询。
+- 队列监控。
+- Worker 监控。
+- 失败任务查看。
+- 任务管理。
+
+必须限制管理面板访问权限。
+
+如果没有现成管理员认证机制，默认不得将任务管理接口公开至不可信网络。
+
+本阶段不要自行开发一套与 Apalis Board 重复的任务管理前端。
+
+二十一、任务保留与清理
+
+Apalis 是任务队列，不是永久事件归档系统。
+
+本阶段不要求永久保存所有历史 Webhook。
+
+但是必须明确：
+
+- 已完成任务保留策略。
+- 幂等键有效期。
+- 任务清理对事件去重的影响。
+- 失败任务的保留和恢复方式。
+- 未完成任务不得被普通清理逻辑删除。
+
+本阶段可以暂不启用自动清理，以便验证可靠性。
+
+如果实现清理策略，应使用 Apalis 官方支持的方式，并根据实际去重需求设置保留周期。
+
+不要承诺已经清理的事件仍然可以重放。
+
+未来确有审计需求时，再独立增加事件归档功能。
+
+二十二、AppState 与现有代码集成
+
+首先阅读项目现有：
+
+- main.rs。
+- app.rs 或 AppState。
+- db.rs。
+- config.rs。
+- error.rs。
+- routes。
+- project 模块。
+- gitlab 模块。
+- webhook 模块。
+- 现有 worker 模块。
+
+根据实际结构集成：
+
+- Apalis Storage。
+- TaskQueue。
+- EventPublisher。
+- EventDispatcher。
+- WorkerRuntime。
+
+不要创建第二套全局应用状态。
+
+不要使用不必要的全局静态变量。
+
+不要将完整 AppState 传递给每个业务处理器。
+
+通过构造函数或 Apalis Data 注入实际需要的依赖。
+
+禁止模块之间产生循环依赖。
+
+二十三、测试要求
+
+必须编写实际可运行的测试。
+
+测试使用独立临时 SQLite 数据库。
+
+禁止修改生产数据库和真实 GitLab 项目。
+
+至少覆盖：
+
+1. Apalis SQLite 初始化。
+2. 数据库重复初始化。
+3. CloudEvents 序列化及反序列化。
+4. EventPublisher 成功入队。
+5. 入队失败正确返回错误。
+6. 相同事件重复入队。
+7. 并发重复事件入队。
+8. 不同事件来源使用相同 Event ID。
+9. 幂等机制跨数据库重新打开后仍有效。
+10. 合法 GitLab Webhook 验证。
+11. 非法签名拒绝。
+12. 项目归属不一致拒绝。
+13. 未知 Webhook 类型入队。
+14. 项目禁用时合法事件仍能接收。
+15. Webhook 入队失败不返回成功。
+16. Event Worker 正常消费。
+17. 一个事件分发多个子任务。
+18. 部分子任务入队失败后的重试。
+19. 重试时已提交子任务不会重复入队。
+20. 测试业务任务执行。
+21. Worker 并发限制。
+22. Worker 优雅关闭。
+23. 数据库关闭并重新打开后未完成任务仍存在。
+24. Worker 异常中断后的任务恢复。
+25. 日志及响应不泄漏认证凭据。
+
+对于需要等待心跳和恢复周期的测试，可以使用独立集成测试及合理的测试配置。
+
+如果实际版本无法实现某项保证，必须明确说明，不得用伪造测试结果代替。
+
+二十四、编码规范
+
+必须：
+
+- 遵循现有项目代码风格。
+- 优先复用已有库。
+- 使用强类型表达稳定业务数据。
+- 外部动态 Payload 可以使用 serde_json::Value。
+- 不滥用 Trait。
+- 不滥用泛型。
+- 不创建没有必要的抽象层。
+- 不随意使用 unsafe。
+- 不使用 unwrap 和 expect 处理可预期的运行时错误。
+- 使用现有错误处理机制。
+- 使用参数化 SQL。
+- 避免无意义的数据复制。
+- 对可靠入队、幂等及重试机制添加必要注释。
+
+禁止：
+
+- todo!()。
+- unimplemented!()。
+- 用空处理器冒充功能完成。
+- 删除现有功能以通过编译。
+- 随意重构其他业务模块。
+- 引入新的前端框架。
+- 引入 Redis、Kafka、RabbitMQ 等独立中间件。
+- 自己实现一套 Apalis 已经具备的任务执行框架。
+
+二十五、实际执行步骤
+
+Step 1：检查现有项目
+
+读取当前代码、Cargo.toml、Cargo.lock 和实际依赖源码。
+
+确定：
+
+- 主数据库连接池。
+- 缓存数据库规划及现状。
+- 项目 ID 类型。
+- 现有 Webhook 接口。
+- 现有 Worker 实现。
+- 时间类型。
+- 错误处理方式。
+- Apalis 具体版本及可用 API。
+
+Step 2：实现 Apalis 基础设施
+
+完成：
+
+- 数据库初始化。
+- 持久化 Storage。
+- 基础任务提交。
+- 测试 Worker。
+- 并发、重试和关闭机制。
+
+先验证普通后台任务可以正常执行和持久化。
+
+Step 3：实现 Event 模块
+
+完成：
+
+- CloudEvents 事件模型。
+- EventTask。
+- EventPublisher。
+- 稳定幂等键。
+- 事件持久化入队。
+
+Step 4：实现 Event Worker 与 Dispatcher
+
+完成：
+
+- EventTask 消费。
+- 事件处理器扩展接口。
+- 子任务生成。
+- 子任务可靠入队。
+- 子任务幂等。
+- 测试事件完整执行链路。
+
+Step 5：接入 GitLab Webhook
+
+复用现有 Handler 和签名验证。
+
+完成全部可接收 Webhook 类型的标准化。
+
+将经过验证的事件提交到 Apalis。
+
+Step 6：集成应用生命周期
+
+完成：
+
+- AppState 装配。
+- 配置加载。
+- Worker 启动。
+- Worker 启用开关。
+- 应用优雅关闭。
+- 日志与必要监控。
+
+Step 7：执行测试
+
+按照实际项目配置执行：
+
+cargo fmt --all
+cargo check
+cargo test
+cargo clippy --all-targets
+
+修复本次开发产生的问题。
+
+检查：
+
+cargo tree -d
+cargo tree -i sqlx
+
+确认 Apalis、SQLx 等依赖不存在影响正常运行的版本冲突。
+
+如果存在原有编译错误或测试失败，应明确区分，不要进行无关的大范围修改。
+
+二十六、最终交付报告
+
+开发完成后输出：
+
+1. 实际完成的功能。
+2. 新增文件。
+3. 修改文件。
+4. 实际采用的模块结构。
+5. Apalis 初始化方式。
+6. 实际使用的 Apalis API。
+7. 队列及 Worker 配置。
+8. EventPublisher 使用方式。
+9. 新事件来源接入方法。
+10. 新事件处理器注册方法。
+11. 子任务提交方法。
+12. GitLab Webhook 转换规则。
+13. 事件幂等机制。
+14. 子任务幂等机制。
+15. 任务恢复及重试机制。
+16. 已知可靠性限制。
+17. 测试及编译检查的实际结果。
+18. 后续 GitLab Cache 模块接入方式。
+
+禁止声称未运行的测试已经通过。
+
+二十七、最终验收标准
+
+本阶段必须跑通以下测试闭环：
+
+测试事件
+    ↓
+CloudEvents
+    ↓
+EventPublisher
+    ↓
+Apalis Event Queue
+    ↓
+Event Worker
+    ↓
+Event Dispatcher
+    ↓
+Apalis 测试业务任务队列
+    ↓
+测试业务任务执行成功
+
+同时必须跑通真实 Webhook 接入闭环：
+
+GitLab Webhook
+    ↓
+签名及项目归属验证
+    ↓
+CloudEvents
+    ↓
+Apalis 持久化事件队列
+    ↓
+HTTP 成功响应
+
+在所声明的幂等保留范围内，重复 Webhook 不应产生重复事件任务。
+
+程序重启后，未完成的任务仍然能够被恢复处理。
+
+一个事件能够可靠分发多个子任务。
+
+新增加事件来源和处理器不需要重构核心任务框架。
+
+Project、Calendar 和 GitLab 已有功能仍然正常运行。
+
+不创建独立 Event Store。
+
+不重复实现 Apalis 提供的基础设施。
+
+完成上述目标后停止本阶段开发。
+
+下一阶段将实现 GitLab Cache 和 GitLab Sync，并将 GitLab 数据同步作为第一个正式业务任务接入 Apalis。
+
+现在开始阅读现有项目源码，直接完成本次开发任务。
